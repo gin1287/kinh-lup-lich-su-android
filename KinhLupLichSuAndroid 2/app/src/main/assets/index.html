@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kính Lúp Lịch Sử của Trí - Trợ Lý Học Tập Thông Minh</title>
+    <!-- Tải Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tải Google Fonts: Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Tải Font Awesome cho các icon -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 50%, #fef9c3 100%);
+            min-height: 100vh;
+        }
+        /* Hiệu ứng vòng LED trợ sáng quanh kính lúp */
+        .led-ring-active {
+            box-shadow: 0 0 0 8px #fef08a, 0 0 35px 12px rgba(254, 240, 138, 0.85), inset 0 0 25px rgba(255, 255, 255, 0.6);
+        }
+        .led-ring-inactive {
+            box-shadow: 0 0 0 6px #cbd5e1, 0 10px 25px -5px rgba(15, 23, 42, 0.15);
+        }
+        /* Hiệu ứng tia quét khi AI đang chụp */
+        @keyframes scan {
+            0% { top: 0%; opacity: 0.8; }
+            50% { top: 95%; opacity: 1; }
+            100% { top: 0%; opacity: 0.8; }
+        }
+        .scanner-line {
+            position: absolute;
+            left: 0;
+            width: 100%;
+            height: 4px;
+            background: linear-gradient(90deg, transparent, #38bdf8, #0284c7, #38bdf8, transparent);
+            box-shadow: 0 0 15px #0284c7;
+            animation: scan 1.6s ease-in-out infinite;
+            z-index: 20;
+        }
+        /* Hiệu ứng chớp đèn trạng thái ESP32 */
+        @keyframes pulse-fast {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.4; transform: scale(0.92); }
+        }
+        .led-blink {
+            animation: pulse-fast 0.6s infinite;
+        }
+        /* Hiệu ứng flash khi bấm chụp */
+        @keyframes flash {
+            0% { opacity: 0.9; }
+            100% { opacity: 0; }
+        }
+        .flash-overlay {
+            animation: flash 0.35s ease-out forwards;
+        }
+    </style>
+</head>
+<body class="text-slate-800 antialiased p-3 sm:p-6">
+
+    <!-- Container chính -->
+    <div class="max-w-6xl mx-auto">
+        <!-- Header -->
+        <header class="bg-white/90 backdrop-blur-md rounded-3xl p-4 sm:p-6 shadow-sm border border-sky-100 mb-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5">
+                <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-sky-200 shrink-0">
+                    <i class="fa-solid fa-magnifying-glass text-2xl"></i>
+                </div>
+                <div>
+                    <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">Kính Lúp Lịch Sử của Trí</h1>
+                    <p class="text-xs sm:text-sm text-slate-500 font-medium">Trợ lý học tập Lịch sử thông minh • Mô phỏng thiết bị thi Sáng tạo TTN-NĐ</p>
+                </div>
+            </div>
+
+            <!-- Cụm đèn trạng thái ESP32-S3-CAM & Nút mô phỏng mất mạng -->
+            <div class="flex flex-wrap items-center gap-3 w-full md:w-auto justify-between md:justify-end">
+                <div class="flex items-center gap-2.5 bg-slate-100 px-3.5 py-2 rounded-2xl border border-slate-200">
+                    <span id="statusLed" class="w-3.5 h-3.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981] transition-all"></span>
+                    <span id="statusText" class="text-xs sm:text-sm font-semibold text-slate-700">ESP32: Sẵn sàng</span>
+                </div>
+
+                <label class="flex items-center gap-2 cursor-pointer bg-rose-50 hover:bg-rose-100 border border-rose-200 px-3 py-2 rounded-2xl transition select-none">
+                    <input type="checkbox" id="offlineToggle" class="w-4 h-4 accent-rose-600 rounded">
+                    <span class="text-xs sm:text-sm font-semibold text-rose-700">Giả lập mất Wi-Fi</span>
+                </label>
+            </div>
+        </header>
+
+        <!-- Hộp thông báo lỗi / cảnh báo tùy chỉnh (thay cho alert) -->
+        <div id="toastBox" class="hidden mb-4 p-4 rounded-2xl border shadow-sm transition-all flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+                <i id="toastIcon" class="fa-solid fa-circle-info text-lg"></i>
+                <span id="toastMessage" class="text-sm font-medium"></span>
+            </div>
+            <button onclick="hideToast()" class="text-slate-500 hover:text-slate-800 p-1">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <!-- Bố cục 2 cột trên màn hình lớn -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
+
+            <!-- CỘT TRÁI: Kính Lúp Ảo & Điều khiển chụp (7 cột) -->
+            <section class="lg:col-span-7 flex flex-col gap-5">
+                <div class="bg-white/90 backdrop-blur-md rounded-3xl p-4 sm:p-6 shadow-sm border border-sky-100">
+                    <!-- Thanh công cụ phía trên khung ngắm -->
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                        <div class="flex items-center gap-2">
+                            <button id="btnStartCam" onclick="startCamera()" class="px-3.5 py-2 rounded-xl bg-sky-100 hover:bg-sky-200 text-sky-800 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5">
+                                <i class="fa-solid fa-video"></i> Bật Camera
+                            </button>
+                            <label class="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 cursor-pointer">
+                                <i class="fa-solid fa-upload"></i> Tải ảnh trang sách Lịch sử
+                                <input type="file" id="imageUpload" accept="image/*" class="hidden" onchange="handleImageUpload(event)">
+                            </label>
+                        </div>
+
+                        <button id="btnLedRing" onclick="toggleLedRing()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5">
+                            <i class="fa-regular fa-lightbulb"></i> Đèn trợ sáng: <span id="ledRingLabel">TẮT</span>
+                        </button>
+                    </div>
+
+                    <!-- Khung ngắm mô phỏng Thấu Kính Lúp -->
+                    <div class="relative flex flex-col items-center justify-center py-2">
+                        <div id="lensContainer" class="relative w-full aspect-[4/3] rounded-[2.5rem] sm:rounded-[3rem] bg-slate-900 overflow-hidden transition-all duration-300 led-ring-inactive border-4 border-white">
+                            <!-- Video Camera thật -->
+                            <video id="cameraVideo" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
+
+                            <!-- Ảnh tải lên để test -->
+                            <img id="previewImage" alt="Trang sách xem trước" class="w-full h-full object-contain bg-slate-900 hidden">
+
+                            <!-- Placeholder khi chưa bật camera / chưa chọn ảnh -->
+                            <div id="lensPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-slate-300">
+                                <div class="w-16 h-16 rounded-full bg-slate-800 flex items-center justify-center mb-3 border border-slate-700">
+                                    <i class="fa-solid fa-book-open text-2xl text-sky-400"></i>
+                                </div>
+                                <p class="font-semibold text-base text-white mb-1">Chưa có hình ảnh trang sách Lịch sử</p>
+                                <p class="text-xs sm:text-sm text-slate-400 max-w-xs">Bấm <strong>Bật Camera</strong> để soi sách trực tiếp hoặc chọn <strong>Tải ảnh trang sách Lịch sử</strong> để thử nghiệm ngay.</p>
+                            </div>
+
+                            <!-- Khung căn nét ở giữa (mô phỏng tiêu cự kính lúp) -->
+                            <div class="pointer-events-none absolute inset-6 sm:inset-10 border-2 border-dashed border-white/50 rounded-3xl flex items-end justify-center pb-2">
+                                <span class="bg-slate-900/60 backdrop-blur-sm text-white/90 text-[11px] font-medium px-3 py-1 rounded-full">
+                                    Đặt chữ / hình ảnh Lịch sử vào giữa khung
+                                </span>
+                            </div>
+
+                            <!-- Hiệu ứng tia quét khi đang xử lý -->
+                            <div id="scannerLine" class="scanner-line hidden"></div>
+
+                            <!-- Hiệu ứng đèn flash khi chụp -->
+                            <div id="flashOverlay" class="pointer-events-none absolute inset-0 bg-white opacity-0 z-30"></div>
+                        </div>
+                    </div>
+
+                    <!-- Thanh chọn 3 chế độ học tập -->
+                    <div class="mt-5">
+                        <p class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5">Chọn chế độ học tập Lịch sử</p>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5" id="modeSelector">
+                            <button onclick="selectMode('read')" data-mode="read" class="mode-btn p-3 rounded-2xl border-2 border-sky-500 bg-sky-50 text-sky-900 text-left transition shadow-sm">
+                                <div class="flex items-center gap-2 font-bold text-sm">
+                                    <i class="fa-solid fa-volume-high text-sky-600"></i> Đọc to
+                                </div>
+                                <p class="text-[11px] text-sky-700 mt-1">Đọc chuẩn nội dung chữ trong trang sách Lịch sử</p>
+                            </button>
+
+                            <button onclick="selectMode('hint')" data-mode="hint" class="mode-btn p-3 rounded-2xl border-2 border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-left transition">
+                                <div class="flex items-center gap-2 font-bold text-sm">
+                                    <i class="fa-solid fa-lightbulb text-amber-500"></i> Gợi ý bài tập
+                                </div>
+                                <p class="text-[11px] text-slate-500 mt-1">Gợi ý ngắn gọn đúng trọng tâm, không lộ đáp án</p>
+                            </button>
+
+                            <button onclick="selectMode('summary')" data-mode="summary" class="mode-btn p-3 rounded-2xl border-2 border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-left transition">
+                                <div class="flex items-center gap-2 font-bold text-sm">
+                                    <i class="fa-solid fa-image text-emerald-500"></i> Tóm tắt tranh
+                                </div>
+                                <p class="text-[11px] text-slate-500 mt-1">Đi thẳng vào kể trận đánh / sự kiện lịch sử</p>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Nút bấm vật lý mô phỏng (Hỗ trợ phím Space) -->
+                    <div class="mt-5 flex flex-col items-center">
+                        <button id="btnCapture" onclick="captureAndAnalyze()" class="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 active:scale-[0.98] text-white font-extrabold text-lg sm:text-xl shadow-lg shadow-blue-200 transition flex items-center justify-center gap-3">
+                            <i class="fa-solid fa-camera text-2xl"></i>
+                            CHỤP & ĐỌC
+                        </button>
+                        <p class="text-[11px] text-slate-500 mt-2">
+                            <i class="fa-regular fa-keyboard mr-1"></i> Mẹo: Nhấn phím <kbd class="px-1.5 py-0.5 bg-slate-200 rounded font-bold text-slate-700">Space</kbd> để giả lập nút bấm cơ học trên tay cầm kính lúp.
+                        </p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- CỘT PHẢI: Kết quả AI, Giọng đọc & Đo độ trễ (5 cột) -->
+            <section class="lg:col-span-5 flex flex-col gap-5">
+                <!-- Thẻ đồng hồ đo độ trễ & thông số ảnh SVGA -->
+                <div class="grid grid-cols-2 gap-3">
+                    <div class="bg-white/90 backdrop-blur-md rounded-2xl p-4 shadow-sm border border-sky-100">
+                        <div class="text-[11px] font-bold uppercase text-slate-400 flex items-center gap-1.5">
+                            <i class="fa-solid fa-stopwatch text-sky-500"></i> Độ trễ xử lý
+                        </div>
+                        <div class="mt-1 flex items-baseline gap-1">
+                            <span id="latencyValue" class="text-2xl font-extrabold text-slate-900">0.00</span>
+                            <span class="text-xs font-semibold text-slate-500">giây</span>
+                        </div>
+                        <p id="latencyNote" class="text-[10px] text-slate-400 mt-0.5">Mục tiêu thi: dưới 5 giây</p>
+                    </div>
+
+                    <div class="bg-white/90 backdrop-blur-md rounded-2xl p-4 shadow-sm border border-sky-100">
+                        <div class="text-[11px] font-bold uppercase text-slate-400 flex items-center gap-1.5">
+                            <i class="fa-solid fa-microchip text-indigo-500"></i> Chuẩn nén ảnh
+                        </div>
+                        <div class="mt-1 flex items-baseline gap-1">
+                            <span class="text-lg font-extrabold text-slate-900">SVGA</span>
+                            <span id="imgSizeLabel" class="text-xs font-semibold text-slate-500">(-- KB)</span>
+                        </div>
+                        <p class="text-[10px] text-slate-400 mt-0.5">Tối đa 800×600 giống ESP32</p>
+                    </div>
+                </div>
+
+                <!-- Khung kết quả AI & Điều khiển giọng đọc -->
+                <div class="bg-white/90 backdrop-blur-md rounded-3xl p-4 sm:p-5 shadow-sm border border-sky-100 flex-1 flex flex-col">
+                    <div class="flex items-center justify-between gap-2 mb-3">
+                        <h2 class="font-bold text-slate-800 text-base flex items-center gap-2">
+                            <i class="fa-solid fa-robot text-sky-500"></i> Kính Lúp Lịch Sử của Trí trả lời
+                        </h2>
+                        <div class="flex items-center gap-1.5">
+                            <button id="btnReplay" onclick="speakCurrentText()" disabled class="px-3 py-1.5 rounded-xl bg-emerald-100 hover:bg-emerald-200 disabled:opacity-40 text-emerald-800 text-xs font-bold transition flex items-center gap-1">
+                                <i class="fa-solid fa-play"></i> Đọc lại
+                            </button>
+                            <button id="btnStopSpeak" onclick="stopSpeaking()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1">
+                                <i class="fa-solid fa-stop"></i> Dừng
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Trạng thái giọng đọc tiếng Việt -->
+                    <div class="mb-3 flex items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 text-[11px]">
+                        <span class="text-slate-600 font-semibold flex items-center gap-1.5">
+                            <i class="fa-solid fa-language text-sky-500"></i> Giọng đọc:
+                            <span id="voiceStatusLabel" class="text-sky-700">Đang tự động chọn Tiếng Việt...</span>
+                        </span>
+                    </div>
+
+                    <!-- Ảnh thu nhỏ vừa chụp -->
+                    <div id="capturedThumbWrap" class="hidden mb-3 flex items-center gap-3 bg-slate-50 p-2 rounded-2xl border border-slate-200">
+                        <img id="capturedThumb" alt="Ảnh đã nén SVGA" class="w-20 h-16 object-cover rounded-xl border border-slate-300 bg-white">
+                        <div class="text-xs text-slate-600">
+                            <p class="font-bold text-slate-800">Ảnh đã chụp & gửi AI</p>
+                            <p id="capturedMeta" class="text-[11px] text-slate-500 mt-0.5">Chế độ: Đọc to</p>
+                        </div>
+                    </div>
+
+                    <!-- Nội dung câu trả lời (chữ to, rõ cho học sinh tiểu học) -->
+                    <div id="resultBox" class="flex-1 min-h-[180px] max-h-[300px] overflow-y-auto p-4 rounded-2xl bg-sky-50/70 border border-sky-100 text-slate-800 text-base sm:text-lg leading-relaxed font-medium">
+                        <p class="text-slate-400 text-sm sm:text-base italic">
+                            Kết quả đọc và giải thích bài học Lịch sử sẽ hiển thị tại đây sau khi bạn bấm <strong>CHỤP & ĐỌC</strong>.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Lịch sử quét gần đây -->
+                <div class="bg-white/90 backdrop-blur-md rounded-3xl p-4 shadow-sm border border-sky-100">
+                    <div class="flex items-center justify-between mb-2">
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Lịch sử quét gần đây</h3>
+                        <button onclick="clearHistory()" class="text-[11px] font-semibold text-rose-500 hover:underline">Xóa</button>
+                    </div>
+                    <div id="historyList" class="space-y-2 max-h-36 overflow-y-auto pr-1">
+                        <p class="text-xs text-slate-400 italic">Chưa có lượt quét nào.</p>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <!-- Canvas ẩn để nén ảnh về chuẩn SVGA 800x600 -->
+    <canvas id="captureCanvas" class="hidden"></canvas>
+
+    <!-- Thẻ audio ẩn để phát giọng đọc Tiếng Việt (Fallback qua Google TTS nếu máy không có voice vi-VN) -->
+    <audio id="ttsAudio" class="hidden"></audio>
+
+    <script>
+        // --- CẤU HÌNH TRẠNG THÁI ỨNG DỤNG ---
+        const apiKey = ""; // Không nhúng API key vào APK. Cần cấu hình backend bảo mật.
+        const MODEL_NAME = "gemini-3-flash-preview";
+
+        let currentMode = "read"; // 'read' | 'hint' | 'summary'
+        let isLedRingOn = false;
+        let mediaStream = null;
+        let hasUploadedImage = false;
+        let lastAiText = "";
+        let isBusy = false;
+        let scanHistory = [];
+        let ttsQueue = [];
+        let isPlayingFallbackTTS = false;
+
+        // Quy tắc chung: Chỉ trả lời Lịch sử, không chào hỏi, đi thẳng vào bài học
+        const HISTORY_RULE = "QUY TẮC BẮT BUỘC: Chỉ xử lý những nội dung, chữ viết, câu hỏi hoặc hình ảnh liên quan đến môn Lịch sử (sự kiện, nhân vật, triều đại, chiến tranh, di tích, văn hóa lịch sử...). Nếu hình ảnh KHÔNG liên quan đến lịch sử, bạn PHẢI trả lời chính xác câu sau và không thêm bất kỳ từ nào khác: \"Tôi Là Kính Lúp Lịch Sử, Câu Hỏi Của Bạn Không Liên Quan Đến Lịch Sử Nên Tôi Không Thể Hỗ Trợ\". Khi nội dung LÀ lịch sử: TUYỆT ĐỐI KHÔNG chào hỏi, KHÔNG tự giới thiệu (không nói 'Chào em', 'Tôi là...'), mà đi thẳng ngay vào nội dung bài học bằng tiếng Việt.";
+
+        // Các chế độ System Prompt sư phạm cho học sinh tiểu học
+        const SYSTEM_PROMPTS = {
+            read: `${HISTORY_RULE} Nhiệm vụ: Đọc lại chính xác, rõ ràng nội dung chữ tiếng Việt liên quan đến lịch sử xuất hiện trong ảnh trang sách. Giữ giọng điệu tự nhiên, dễ nghe khi phát bằng giọng đọc.`,
+            hint: `${HISTORY_RULE} Nhiệm vụ: Khi nhìn thấy câu hỏi hoặc bài tập lịch sử trong ảnh, hãy tập trung thẳng vào trọng tâm câu hỏi, viết thật ngắn gọn, súc tích (1-3 câu), KHÔNG giải thích dài dòng lan man. Chỉ đưa ra gợi ý để học sinh biết hướng suy nghĩ hoặc đáp án nên là gì, TUYỆT ĐỐI KHÔNG nói thẳng hay suy ra trực tiếp đáp án cuối cùng.`,
+            summary: `${HISTORY_RULE} Nhiệm vụ: Khi nhìn thấy bản đồ, lược đồ hoặc tranh minh họa về chiến trận/lịch sử trong ảnh, TUYỆT ĐỐI KHÔNG mô tả hay giới thiệu bức tranh/bản đồ (không nói "Bức tranh vẽ...", "Đây là bản đồ...", "Trên lược đồ thể hiện..."). Hãy đi thẳng vào kể tóm tắt thật ngắn gọn (3-5 câu), sinh động, dễ hiểu về diễn biến và ý nghĩa của trận đánh/sự kiện lịch sử liên quan đến bức ảnh đó.`
+        };
+
+        const MODE_LABELS = {
+            read: "Đọc to",
+            hint: "Gợi ý bài tập",
+            summary: "Tóm tắt tranh / Kiến thức"
+        };
+
+        // --- CẬP NHẬT TRẠNG THÁI GIỌNG ĐỌC TIẾNG VIỆT ---
+        function getVietnameseVoice() {
+            if (!("speechSynthesis" in window)) return null;
+            const voices = window.speechSynthesis.getVoices();
+            return voices.find(v => v.lang.toLowerCase().replace("_", "-") === "vi-vn")
+                || voices.find(v => v.lang.toLowerCase().startsWith("vi"))
+                || null;
+        }
+
+        function updateVoiceStatus() {
+            const label = document.getElementById("voiceStatusLabel");
+            if (!label) return;
+            const viVoice = getVietnameseVoice();
+            if (viVoice) {
+                label.textContent = `${viVoice.name} (${viVoice.lang})`;
+                label.className = "text-emerald-700 font-bold";
+            } else {
+                label.textContent = "Google TTS Tiếng Việt (Dự phòng tự động)";
+                label.className = "text-sky-700 font-bold";
+            }
+        }
+
+        if ("speechSynthesis" in window) {
+            window.speechSynthesis.onvoiceschanged = updateVoiceStatus;
+            setTimeout(updateVoiceStatus, 300);
+        }
+
+        // --- HÀM HIỂN THỊ THÔNG BÁO (THAY THẾ alert()) ---
+        function showToast(message, type = "info") {
+            const box = document.getElementById("toastBox");
+            const icon = document.getElementById("toastIcon");
+            const text = document.getElementById("toastMessage");
+
+            box.className = "mb-4 p-4 rounded-2xl border shadow-sm transition-all flex items-center justify-between gap-3 ";
+            if (type === "error") {
+                box.className += "bg-rose-50 border-rose-200 text-rose-800";
+                icon.className = "fa-solid fa-triangle-exclamation text-lg text-rose-600";
+            } else if (type === "success") {
+                box.className += "bg-emerald-50 border-emerald-200 text-emerald-800";
+                icon.className = "fa-solid fa-circle-check text-lg text-emerald-600";
+            } else {
+                box.className += "bg-sky-50 border-sky-200 text-sky-800";
+                icon.className = "fa-solid fa-circle-info text-lg text-sky-600";
+            }
+
+            text.textContent = message;
+            box.classList.remove("hidden");
+        }
+
+        function hideToast() {
+            document.getElementById("toastBox").classList.add("hidden");
+        }
+
+        // --- HÀM CẬP NHẬT ĐÈN BÁO TRẠNG THÁI ESP32-S3-CAM ---
+        function setEspStatus(state, label) {
+            const led = document.getElementById("statusLed");
+            const text = document.getElementById("statusText");
+            led.className = "w-3.5 h-3.5 rounded-full transition-all ";
+
+            if (state === "ready") {
+                led.className += "bg-emerald-500 shadow-[0_0_8px_#10b981]";
+            } else if (state === "busy") {
+                led.className += "bg-amber-400 shadow-[0_0_10px_#facc15] led-blink";
+            } else if (state === "error") {
+                led.className += "bg-rose-500 shadow-[0_0_10px_#f43f5e]";
+            }
+            text.textContent = label;
+        }
+
+        // --- BẬT / TẮT VÒNG ĐÈN LED TRỢ SÁNG ---
+        function toggleLedRing() {
+            isLedRingOn = !isLedRingOn;
+            const lens = document.getElementById("lensContainer");
+            const label = document.getElementById("ledRingLabel");
+            const btn = document.getElementById("btnLedRing");
+
+            if (isLedRingOn) {
+                lens.classList.remove("led-ring-inactive");
+                lens.classList.add("led-ring-active");
+                label.textContent = "BẬT";
+                btn.classList.remove("bg-slate-100", "text-slate-700");
+                btn.classList.add("bg-amber-200", "text-amber-900");
+            } else {
+                lens.classList.add("led-ring-inactive");
+                lens.classList.remove("led-ring-active");
+                label.textContent = "TẮT";
+                btn.classList.add("bg-slate-100", "text-slate-700");
+                btn.classList.remove("bg-amber-200", "text-amber-900");
+            }
+        }
+
+        // --- CHỌN 3 CHẾ ĐỘ HỌC TẬP ---
+        function selectMode(mode) {
+            currentMode = mode;
+            const buttons = document.querySelectorAll(".mode-btn");
+            buttons.forEach(btn => {
+                if (btn.dataset.mode === mode) {
+                    btn.className = "mode-btn p-3 rounded-2xl border-2 border-sky-500 bg-sky-50 text-sky-900 text-left transition shadow-sm";
+                } else {
+                    btn.className = "mode-btn p-3 rounded-2xl border-2 border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-left transition";
+                }
+            });
+        }
+
+        // --- BẬT CAMERA THẬT ---
+        async function startCamera() {
+            try {
+                if (mediaStream) {
+                    mediaStream.getTracks().forEach(t => t.stop());
+                }
+                const constraints = {
+                    video: {
+                        facingMode: { ideal: "environment" },
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: false
+                };
+                mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+
+                const video = document.getElementById("cameraVideo");
+                const img = document.getElementById("previewImage");
+                const placeholder = document.getElementById("lensPlaceholder");
+
+                video.srcObject = mediaStream;
+                video.classList.remove("hidden");
+                img.classList.add("hidden");
+                placeholder.classList.add("hidden");
+                hasUploadedImage = false;
+                hideToast();
+                setEspStatus("ready", "ESP32: Camera sẵn sàng");
+            } catch (err) {
+                console.error(err);
+                showToast("Không thể mở camera (có thể trình duyệt chưa cấp quyền hoặc máy không có webcam). Bạn hãy bấm 'Tải ảnh trang sách Lịch sử' để thử nghiệm nhé!", "error");
+            }
+        }
+
+        // --- TẢI ẢNH TRANG SÁCH TỪ MÁY TÍNH ---
+        function handleImageUpload(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                if (mediaStream) {
+                    mediaStream.getTracks().forEach(t => t.stop());
+                    mediaStream = null;
+                }
+                const video = document.getElementById("cameraVideo");
+                const img = document.getElementById("previewImage");
+                const placeholder = document.getElementById("lensPlaceholder");
+
+                video.classList.add("hidden");
+                img.src = e.target.result;
+                img.classList.remove("hidden");
+                placeholder.classList.add("hidden");
+                hasUploadedImage = true;
+                hideToast();
+                setEspStatus("ready", "ESP32: Đã nạp ảnh sách");
+                event.target.value = "";
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // --- NÉN ẢNH VỀ CHUẨN SVGA (800x600) GIỐNG ESP32-S3-CAM ---
+        function captureFrameAsBase64() {
+            const canvas = document.getElementById("captureCanvas");
+            const ctx = canvas.getContext("2d");
+            const video = document.getElementById("cameraVideo");
+            const img = document.getElementById("previewImage");
+
+            let sourceEl = null;
+            let srcW = 0;
+            let srcH = 0;
+
+            if (mediaStream && !video.classList.contains("hidden") && video.videoWidth > 0) {
+                sourceEl = video;
+                srcW = video.videoWidth;
+                srcH = video.videoHeight;
+            } else if (hasUploadedImage && !img.classList.contains("hidden") && img.naturalWidth > 0) {
+                sourceEl = img;
+                srcW = img.naturalWidth;
+                srcH = img.naturalHeight;
+            } else {
+                return null;
+            }
+
+            // Giới hạn tối đa 800x600 (SVGA) giữ nguyên tỉ lệ khung hình
+            const maxW = 800;
+            const maxH = 600;
+            const ratio = Math.min(maxW / srcW, maxH / srcH, 1);
+            const targetW = Math.round(srcW * ratio);
+            const targetH = Math.round(srcH * ratio);
+
+            canvas.width = targetW;
+            canvas.height = targetH;
+            ctx.drawImage(sourceEl, 0, 0, targetW, targetH);
+
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+            const base64Data = dataUrl.split(",")[1];
+            const sizeKB = Math.round((base64Data.length * 3) / 4 / 1024);
+
+            return { dataUrl, base64Data, sizeKB };
+        }
+
+        // --- GỌI GEMINI API VỚI RETRY EXPONENTIAL BACKOFF ---
+        async function callGeminiVision(base64Data, mode) {
+            if (!apiKey) { throw new Error("AI chưa được cấu hình an toàn. Cần kết nối máy chủ AI trước khi sử dụng chức năng phân tích."); }
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${apiKey}`;
+            const userPrompt = mode === "read"
+                ? "Kiểm tra ảnh có liên quan đến lịch sử không. Nếu có, hãy đọc nội dung chữ trong ảnh trang sách này bằng tiếng Việt, không chào hỏi, đi thẳng vào nội dung. Nếu không, trả lời đúng câu từ chối đã quy định."
+                : mode === "hint"
+                ? "Kiểm tra ảnh có liên quan đến lịch sử không. Nếu có, hãy tập trung thẳng vào câu hỏi trong ảnh và đưa ra gợi ý thật ngắn gọn (1-3 câu, không dài dòng) để học sinh biết hướng tìm đáp án, tuyệt đối không nói thẳng đáp án cuối cùng, không chào hỏi. Nếu không, trả lời đúng câu từ chối đã quy định."
+                : "Kiểm tra ảnh có liên quan đến lịch sử không. Nếu có, tuyệt đối không mô tả hay giới thiệu bức tranh/bản đồ, mà hãy đi thẳng vào kể tóm tắt trận đánh hoặc sự kiện lịch sử liên quan đến bức ảnh này bằng tiếng Việt (không chào hỏi). Nếu không, trả lời đúng câu từ chối đã quy định.";
+
+            const payload = {
+                systemInstruction: {
+                    parts: [{ text: SYSTEM_PROMPTS[mode] }]
+                },
+                contents: [
+                    {
+                        role: "user",
+                        parts: [
+                            { text: userPrompt },
+                            {
+                                inlineData: {
+                                    mimeType: "image/jpeg",
+                                    data: base64Data
+                                }
+                            }
+                        ]
+                    }
+                ]
+            };
+
+            const maxRetries = 3;
+            let delay = 1000;
+            for (let attempt = 0; attempt < maxRetries; attempt++) {
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) {
+                        throw new Error(`HTTP ${response.status}`);
+                    }
+                    const result = await response.json();
+                    const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (text) return text.trim();
+                    throw new Error("Phản hồi từ AI rỗng");
+                } catch (err) {
+                    if (attempt === maxRetries - 1) throw err;
+                    await new Promise(r => setTimeout(r, delay));
+                    delay *= 2;
+                }
+            }
+        }
+
+        // --- CHỤP & PHÂN TÍCH ---
+        async function captureAndAnalyze() {
+            if (isBusy) return;
+            hideToast();
+            stopSpeaking();
+
+            // Kiểm tra chế độ giả lập mất Wi-Fi
+            const isOfflineSimulated = document.getElementById("offlineToggle").checked;
+            if (isOfflineSimulated || !navigator.onLine) {
+                setEspStatus("error", "ESP32: Mất kết nối Wi-Fi!");
+                showToast("Mất kết nối mạng! Vui lòng kiểm tra Wi-Fi hoặc tắt nút 'Giả lập mất Wi-Fi' để thử lại.", "error");
+                speakText("Kính lúp đang mất kết nối mạng. Bạn hãy kiểm tra lại Wi-Fi nhé.");
+                return;
+            }
+
+            const frame = captureFrameAsBase64();
+            if (!frame) {
+                showToast("Chưa có hình ảnh trang sách Lịch sử! Hãy bấm 'Bật Camera' hoặc 'Tải ảnh trang sách Lịch sử' trước khi chụp.", "info");
+                return;
+            }
+
+            // Hiệu ứng flash & bắt đầu đếm thời gian
+            const flash = document.getElementById("flashOverlay");
+            flash.classList.remove("flash-overlay");
+            void flash.offsetWidth;
+            flash.classList.add("flash-overlay");
+
+            const scanner = document.getElementById("scannerLine");
+            scanner.classList.remove("hidden");
+
+            const btn = document.getElementById("btnCapture");
+            btn.disabled = true;
+            btn.classList.add("opacity-75");
+            isBusy = true;
+
+            setEspStatus("busy", "ESP32: Đang chụp & gửi AI...");
+            document.getElementById("imgSizeLabel").textContent = `(${frame.sizeKB} KB)`;
+            document.getElementById("capturedThumb").src = frame.dataUrl;
+            document.getElementById("capturedMeta").textContent = `Chế độ: ${MODE_LABELS[currentMode]} • ${frame.sizeKB} KB`;
+            document.getElementById("capturedThumbWrap").classList.remove("hidden");
+
+            const resultBox = document.getElementById("resultBox");
+            resultBox.innerHTML = `<div class="flex items-center gap-3 text-sky-700"><i class="fa-solid fa-spinner fa-spin text-xl"></i><span>Đang gửi ảnh đến AI và chờ phân tích...</span></div>`;
+
+            const startTime = performance.now();
+
+            try {
+                const aiText = await callGeminiVision(frame.base64Data, currentMode);
+                const elapsedSec = ((performance.now() - startTime) / 1000).toFixed(2);
+
+                document.getElementById("latencyValue").textContent = elapsedSec;
+                const latencyNote = document.getElementById("latencyNote");
+                if (parseFloat(elapsedSec) <= 5) {
+                    latencyNote.textContent = "Đạt mục tiêu! (Dưới 5 giây)";
+                    latencyNote.className = "text-[10px] text-emerald-600 font-semibold mt-0.5";
+                } else {
+                    latencyNote.textContent = "Hơi chậm (Trên 5 giây)";
+                    latencyNote.className = "text-[10px] text-amber-600 font-semibold mt-0.5";
+                }
+
+                lastAiText = aiText;
+                resultBox.textContent = aiText;
+                document.getElementById("btnReplay").disabled = false;
+                setEspStatus("ready", "ESP32: Hoàn tất!");
+
+                // Lưu vào lịch sử quét
+                addToHistory(currentMode, aiText, elapsedSec, frame.dataUrl);
+
+                // Tự động đọc to kết quả bằng giọng nói tiếng Việt
+                speakText(aiText);
+
+            } catch (err) {
+                console.error(err);
+                setEspStatus("error", "ESP32: Lỗi gọi AI");
+                resultBox.innerHTML = `<p class="text-rose-600 font-semibold"><i class="fa-solid fa-circle-exclamation mr-1"></i> Không thể kết nối với AI (${err.message}). Hãy kiểm tra lại API key hoặc kết nối mạng.</p>`;
+                showToast("Lỗi khi gọi Gemini API: " + err.message, "error");
+            } finally {
+                scanner.classList.add("hidden");
+                btn.disabled = false;
+                btn.classList.remove("opacity-75");
+                isBusy = false;
+            }
+        }
+
+        // --- CẮT VĂN BẢN THÀNH TỪNG ĐOẠN NGẮN (CHO GOOGLE TTS DỰ PHÒNG) ---
+        function splitTextIntoChunks(text, maxLen = 170) {
+            const cleanText = text.replace(/[*#_`]/g, "").replace(/\s+/g, " ").trim();
+            if (!cleanText) return [];
+            const sentences = cleanText.match(/[^.!?\n]+[.!?\n]*/g) || [cleanText];
+            const chunks = [];
+            let current = "";
+
+            for (const s of sentences) {
+                if ((current + s).length <= maxLen) {
+                    current += s;
+                } else {
+                    if (current.trim()) chunks.push(current.trim());
+                    if (s.length <= maxLen) {
+                        current = s;
+                    } else {
+                        const words = s.split(" ");
+                        current = "";
+                        for (const w of words) {
+                            if ((current + " " + w).length <= maxLen) {
+                                current = current ? current + " " + w : w;
+                            } else {
+                                if (current.trim()) chunks.push(current.trim());
+                                current = w;
+                            }
+                        }
+                    }
+                }
+            }
+            if (current.trim()) chunks.push(current.trim());
+            return chunks;
+        }
+
+        // --- PHÁT GIỌNG ĐỌC TIẾNG VIỆT QUA GOOGLE TTS (DỰ PHÒNG KHI MÁY KHÔNG CÓ VOICE VI-VN) ---
+        function playFallbackVietnameseTTS(text) {
+            const audio = document.getElementById("ttsAudio");
+            ttsQueue = splitTextIntoChunks(text, 170);
+            if (ttsQueue.length === 0) return;
+
+            isPlayingFallbackTTS = true;
+            const playNext = () => {
+                if (!isPlayingFallbackTTS || ttsQueue.length === 0) {
+                    isPlayingFallbackTTS = false;
+                    return;
+                }
+                const chunk = ttsQueue.shift();
+                const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=vi&client=tw-ob`;
+                audio.src = url;
+                audio.onended = playNext;
+                audio.onerror = () => {
+                    console.warn("Không phát được Google TTS chunk, chuyển đoạn tiếp theo.");
+                    playNext();
+                };
+                audio.play().catch(err => {
+                    console.warn("Trình duyệt chặn tự động phát audio:", err);
+                    isPlayingFallbackTTS = false;
+                });
+            };
+            playNext();
+        }
+
+        // --- ĐỌC GIỌNG NÓI TIẾNG VIỆT (ƯU TIÊN VOICE VI-VN, NẾU KHÔNG CÓ SẼ DÙNG GOOGLE TTS TIẾNG VIỆT) ---
+        function speakText(text) {
+            stopSpeaking();
+            const cleanText = (text || "").replace(/[*#_`]/g, "").trim();
+            if (!cleanText) return;
+
+            const viVoice = getVietnameseVoice();
+
+            if (viVoice && "speechSynthesis" in window) {
+                const utterance = new SpeechSynthesisUtterance(cleanText);
+                utterance.voice = viVoice;
+                utterance.lang = "vi-VN";
+                utterance.rate = 0.95;
+                utterance.pitch = 1.05;
+                window.speechSynthesis.speak(utterance);
+            } else {
+                playFallbackVietnameseTTS(cleanText);
+            }
+        }
+
+        function speakCurrentText() {
+            if (lastAiText) speakText(lastAiText);
+        }
+
+        function stopSpeaking() {
+            if ("speechSynthesis" in window) {
+                window.speechSynthesis.cancel();
+            }
+            const audio = document.getElementById("ttsAudio");
+            if (audio) {
+                audio.pause();
+                audio.currentTime = 0;
+            }
+            isPlayingFallbackTTS = false;
+            ttsQueue = [];
+        }
+
+        // --- QUẢN LÝ LỊCH SỬ QUÉT ---
+        function addToHistory(mode, text, elapsedSec, thumbUrl) {
+            const timeStr = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+            scanHistory.unshift({ mode, text, elapsedSec, thumbUrl, timeStr });
+            if (scanHistory.length > 10) scanHistory.pop();
+            renderHistory();
+        }
+
+        function renderHistory() {
+            const list = document.getElementById("historyList");
+            if (scanHistory.length === 0) {
+                list.innerHTML = `<p class="text-xs text-slate-400 italic">Chưa có lượt quét nào.</p>`;
+                return;
+            }
+
+            list.innerHTML = scanHistory.map((item, idx) => `
+                <div onclick="loadHistoryItem(${idx})" class="flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 hover:bg-sky-50 border border-slate-200 cursor-pointer transition">
+                    <img src="${item.thumbUrl}" alt="thumb" class="w-10 h-8 object-cover rounded-lg border border-slate-300 shrink-0">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center justify-between text-[10px] text-slate-500 font-semibold">
+                            <span class="text-sky-700">${MODE_LABELS[item.mode]}</span>
+                            <span>${item.timeStr} • ${item.elapsedSec}s</span>
+                        </div>
+                        <p class="text-xs text-slate-700 truncate">${item.text}</p>
+                    </div>
+                </div>
+            `).join("");
+        }
+
+        function loadHistoryItem(idx) {
+            const item = scanHistory[idx];
+            if (!item) return;
+            lastAiText = item.text;
+            document.getElementById("resultBox").textContent = item.text;
+            document.getElementById("capturedThumb").src = item.thumbUrl;
+            document.getElementById("capturedMeta").textContent = `Chế độ: ${MODE_LABELS[item.mode]} • ${item.timeStr}`;
+            document.getElementById("capturedThumbWrap").classList.remove("hidden");
+            document.getElementById("btnReplay").disabled = false;
+        }
+
+        function clearHistory() {
+            scanHistory = [];
+            renderHistory();
+        }
+
+        // --- HỖ TRỢ PHÍM SPACE GIẢ LẬP NÚT BẤM TRÊN KÍNH LÚP ---
+        document.addEventListener("keydown", (e) => {
+            if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "TEXTAREA") {
+                e.preventDefault();
+                captureAndAnalyze();
+            }
+        });
+    </script>
+</body>
+</html>
